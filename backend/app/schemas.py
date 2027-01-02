@@ -1332,6 +1332,8 @@ class SubjectDraftResearchRequest(BaseModel):
 class SubjectDraftProposalResolveRequest(BaseModel):
     revision: int | None = None
     expected_revision: int | None = None
+    proposal_revision: int | None = Field(default=None, strict=True, ge=1)
+    feedback: str | None = Field(default=None, max_length=4000)
     value: Any = None
     edited_value: Any = None
     proposed_value: Any = None

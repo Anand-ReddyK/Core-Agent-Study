@@ -63,6 +63,23 @@ class SequenceBuilderModel(BaseChatModel):
         )
 
 
+def _finish_decision(client, model, state):
+    """Complete a real continuation without consuming the next scripted proposal."""
+    proposal_id = state["continuation"]["proposal_id"]
+    collection = "subject-edits" if state["mode"] == "edit" else "subject-drafts"
+    response = json.dumps({"message": "Your decision is saved.", "proposal": None})
+    model.responses.insert(0, response)
+    resumed = client.post(f"/api/{collection}/{state['draft_id']}/continuations/{proposal_id}")
+    events = _parse_sse(resumed.text)
+    final = next((data for name, data in events if name == "final"), None)
+    assert final is not None and final["continuation"] is None, events
+    assert events[-1][0] == "done"
+    # The scripted model repeats its last response when the queue runs out.
+    if model.responses == [response]:
+        model.responses.clear()
+    return final
+
+
 def _seed_provider(client: TestClient) -> None:
     resp = client.post(
         "/api/providers",
@@ -276,6 +293,7 @@ def test_reviewed_edit_stages_diff_only_applies_once_and_preserves_identity_and_
         live_before = client.get("/api/subjects/algo").json()
         assert live_before["title"] == "Algorithms"
         assert live_before["id"] == "algo"
+        _finish_decision(client, model, staged)
 
         # Wrong revision is rejected atomically and does not mutate the Subject.
         bad_apply = client.post(
@@ -344,6 +362,7 @@ def test_edit_conflict_detects_concurrent_live_changes_and_writes_nothing(
             f"/api/subject-edits/{edit_id}/proposals/{proposal_id}/accept"
         ).json()
         assert staged["draft"]["subject"]["title"] == "Staged Title"
+        _finish_decision(client, model, staged)
 
         # Another edit changes the live Subject after the session started.
         concurrent = client.patch("/api/subjects/algo", json={"title": "Changed Elsewhere"})
@@ -392,6 +411,7 @@ def test_removing_studied_subtopic_archives_it_and_preserves_evidence_notes_pack
         proposal = final["proposal"]
         accepted = client.post(f"{url}/proposals/{proposal['id']}/accept")
         assert accepted.status_code == 200, accepted.text
+        _finish_decision(client, model, accepted.json())
         reviewed = client.get(f"{url}/diff").json()
         bfs = next(change for change in reviewed["diff"]["changes"] if change["id"] == "algo.graphs.bfs")
         assert bfs["archived_on_apply"] is False
@@ -685,6 +705,7 @@ def test_malformed_topic_subtopics_repair_with_feedback_and_preserve_children(
             c["kind"] == "subtopic" and c["action"] == "removed"
             for c in staged["diff"]["changes"]
         )
+        _finish_decision(client, model, staged)
 
         applied = client.post(
             f"/api/subject-edits/{edit_id}/apply",
@@ -938,6 +959,7 @@ def test_pending_decision_gate_allows_discussion_and_preserves_decided_proposals
         accepted_state = accepted.json()
         assert accepted_state["pending_proposals"] == []
         assert accepted_state["can_apply"] is True
+        _finish_decision(client, model, accepted_state)
 
         # A second proposal can be made and declined after the first decision.
         second = _send_edit_message(client, edit_id, "Should cadence be short daily sessions?")
@@ -948,6 +970,7 @@ def test_pending_decision_gate_allows_discussion_and_preserves_decided_proposals
         assert declined.status_code == 200, declined.text
         before_apply = declined.json()
         assert before_apply["draft"]["subject"]["cadence"]["frequency"] == "weekly"
+        _finish_decision(client, model, before_apply)
 
         applied = client.post(
             f"/api/subject-edits/{edit_id}/apply",
@@ -1093,6 +1116,7 @@ def test_new_subtopic_outcomes_required_and_repairs_while_legacy_empty_outcomes_
             "legacy.topic.sub"
         ]
         assert staged["draft"]["topics"][0]["subtopics"][0]["outcomes"] == {}
+        _finish_decision(client, model, staged)
 
         applied = client.post(
             f"/api/subject-edits/{edit_id}/apply",
@@ -1115,6 +1139,7 @@ def test_new_subtopic_outcomes_required_and_repairs_while_legacy_empty_outcomes_
         staged2 = accepted2.json()
         assert staged2["draft"]["topics"][0]["subtopics"][0]["title"] == "Renamed Legacy Subtopic"
         assert staged2["draft"]["topics"][0]["subtopics"][0]["outcomes"] == {}
+        _finish_decision(client, model, staged2)
         applied2 = client.post(
             f"/api/subject-edits/{edit2}/apply",
             json={"revision": staged2["revision"]},
@@ -1231,6 +1256,7 @@ def test_new_subtopic_outcomes_required_and_repairs_while_legacy_empty_outcomes_
             if sub["id"] == "algo.graphs.dfs"
         )
         assert new_sub["outcomes"]["o1"].startswith("Explain how DFS")
+        _finish_decision(client, model2, staged)
         applied = client.post(
             f"/api/subject-edits/{edit_id}/apply",
             json={"revision": staged["revision"]},
@@ -1982,6 +2008,7 @@ def test_unrelated_edits_preserve_verified_resource_excerpts_across_shared_subje
             f"{final_b['proposal']['id']}/accept"
         )
         assert accepted_b.status_code == 200, accepted_b.text
+        _finish_decision(client, model, accepted_b.json())
         applied_b = client.post(
             f"/api/subject-edits/{edit_b['edit_id']}/apply",
             json={"revision": accepted_b.json()["revision"]},
@@ -2005,6 +2032,7 @@ def test_unrelated_edits_preserve_verified_resource_excerpts_across_shared_subje
             f"{final_a['proposal']['id']}/accept"
         )
         assert accepted_a.status_code == 200, accepted_a.text
+        _finish_decision(client, model, accepted_a.json())
         applied_a = client.post(
             f"/api/subject-edits/{edit_a['edit_id']}/apply",
             json={"revision": accepted_a.json()["revision"]},
@@ -2447,6 +2475,7 @@ def test_non_mission_subject_edit_does_not_create_learning_record(
             f"/api/subject-edits/{edit_id}/proposals/{final['proposal']['id']}/accept"
         )
         assert accepted.status_code == 200, accepted.text
+        _finish_decision(client, model, accepted.json())
         applied = client.post(
             f"/api/subject-edits/{edit_id}/apply",
             json={"revision": accepted.json()["revision"]},

@@ -3,6 +3,7 @@
 from collections.abc import Mapping
 from typing import Any
 
+from app.features.subject_authoring.proposal_status import NO_PROPOSAL_STATUS, PROPOSAL_STATUS
 from app.progress import BuilderProgressOwner, BuilderProgressSnapshot, OrderedProgressTask
 
 
@@ -24,7 +25,7 @@ def builder_progress(
     proposal = state["latest_proposal"] or next(
         (item for item in reversed(proposals) if item["id"] in proposal_ids), None,
     )
-    proposal_status = proposal["status"] if proposal else None
+    status = PROPOSAL_STATUS.get(proposal["status"], NO_PROPOSAL_STATUS) if proposal else NO_PROPOSAL_STATUS
     repair = replies[-1]["metadata"].get("builder_evidence_error") if replies else None
     research = state["research"]
     is_edit = state["mode"] == "edit"
@@ -46,25 +47,14 @@ def builder_progress(
         OrderedProgressTask(
             id="proposal", label="Prepare a draft recommendation", order=2, required=True,
             depends_on=["objective"],
-            status=(
-                "completed" if proposal_status in {"pending", "accepted"} else
-                "blocked" if repair or proposal_status in {"stale", "superseded"} else "not_started"
-            ),
+            status="blocked" if repair and status.proposal_task == "not_started" else status.proposal_task,
             reason=proposal.get("stale_reason") if proposal else repair,
         ),
         OrderedProgressTask(
             id="review", label="Review the draft recommendation", order=3, required=True,
             depends_on=["proposal"],
-            status=(
-                "blocked" if proposal_status in {"pending", "declined", "changes_requested"} or (proposal and proposal.get("needs_review")) else
-                "completed" if proposal_status == "accepted" else "not_started"
-            ),
-            reason=(
-                "Awaiting your decision." if proposal_status == "pending" else
-                "Recommendation declined." if proposal_status == "declined" else
-                "Revision requested." if proposal_status == "changes_requested" else
-                proposal.get("review_reason") if proposal else None
-            ),
+            status="blocked" if proposal and proposal.get("needs_review") else status.review_task,
+            reason=status.review_reason or (proposal.get("review_reason") if proposal else None),
         ),
     ]
     return BuilderProgressSnapshot(

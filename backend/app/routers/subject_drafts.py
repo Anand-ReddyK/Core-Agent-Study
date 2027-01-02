@@ -14,11 +14,12 @@ from langgraph.checkpoint.memory import MemorySaver
 from app.domain.providers import provider_secrets
 from app.errors import ApiProblem
 from app.features.subject_authoring.builder import (
-    accept_proposal_with_citation_reads,
     builder_research_priority_ids,
+    record_builder_decision,
     research_builder_sources,
 )
 from app.features.live_study.diagnostics import get_diagnostics_settings
+from app.features.subject_authoring.builder_decisions import builder_continuation_pending
 from app.features.subject_authoring.builder_graph import build_builder_turn_graph
 from app.features.subject_authoring.debug_api import (
     get_debug_run_detail,
@@ -34,7 +35,6 @@ from app.features.subject_authoring.drafts import (
     discard_subject_draft,
     list_draft_states,
     load_draft_state,
-    resolve_proposal,
 )
 from app.features.subject_authoring.validation import (
     ValidationFailure,
@@ -84,14 +84,6 @@ def _resolve_model(
         )
     except ApiProblem:
         raise
-
-
-def _resolve_request_choice(
-    payload: SubjectDraftProposalResolveRequest,
-) -> tuple[Any, bool, list[str] | None, bool]:
-    value, has_value = payload.resolved_value()
-    source_ids, has_source_ids = payload.resolved_source_ids()
-    return value, has_value, source_ids, has_source_ids
 
 
 def _research_request_options(
@@ -347,30 +339,16 @@ async def _stream_draft_turn(
         yield frame
 
 
-async def record_builder_decision(
+async def _decision_response(
     request: Request, db_path: Path, state: dict[str, Any],
-    proposal_id: str, body: SubjectDraftDecisionRequest,
+    proposal_id: str, body: SubjectDraftDecisionRequest | SubjectDraftProposalResolveRequest,
+    *, legacy_action: str | None = None,
 ) -> Any:
-    draft_id = state["draft_id"]
-    has_value = "value" in body.model_fields_set
-    has_source_ids = "source_ids" in body.model_fields_set
-    if body.decision != "accept" and (has_value or has_source_ids):
-        raise ApiProblem(400, "INVALID_DECISION", "Use feedback to describe changes to an unaccepted proposal.")
     try:
-        if body.decision == "accept":
-            return await accept_proposal_with_citation_reads(
-                db_path, draft_id, proposal_id, expected_revision=body.revision,
-                value=body.value, has_value=has_value, source_ids=body.source_ids,
-                has_source_ids=has_source_ids,
-                http_transport=getattr(request.app.state, "http_transport", None),
-                allowed_roots=get_allowed_doc_roots(request) or None,
-                continuation_request=body.model_dump(exclude_unset=True),
-            )
-        return resolve_proposal(
-            db_path, draft_id, proposal_id, decision=body.decision,
-            expected_revision=body.revision, value=body.value, has_value=has_value,
-            source_ids=body.source_ids, has_source_ids=has_source_ids,
-            continuation_request=body.model_dump(exclude_unset=True),
+        return await record_builder_decision(
+            db_path, state["draft_id"], proposal_id, body, legacy_action=legacy_action,
+            http_transport=getattr(request.app.state, "http_transport", None),
+            allowed_roots=get_allowed_doc_roots(request) or None,
         )
     except ValidationFailure as exc:
         return JSONResponse(status_code=exc.status_code, content=validation_error_payload(exc))
@@ -379,11 +357,8 @@ async def record_builder_decision(
 def resume_builder_decision(
     request: Request, db_path: Path, state: dict[str, Any], proposal_id: str,
 ) -> Response:
-    continuation = state["continuation"]
-    if not continuation or continuation["proposal_id"] != proposal_id:
-        if any(item["id"] == proposal_id and item["resolved_at"] for item in state["proposals"]):
-            return Response(status_code=204)
-        raise ApiProblem(404, "CONTINUATION_NOT_FOUND", "This Builder continuation was not found.")
+    if not builder_continuation_pending(state, proposal_id):
+        return Response(status_code=204)
     provider, model_id = _resolve_model(
         request, db_path, body_provider_id=None, body_model_id=None, state=state,
     )
@@ -636,7 +611,7 @@ def build_subject_drafts_router(prefix: str = "/api/subject-drafts") -> APIRoute
         draft_id: str, proposal_id: str, body: SubjectDraftDecisionRequest, request: Request,
         db_path: Path = Depends(get_db_path),
     ) -> Any:
-        return await record_builder_decision(request, db_path, require_creation_draft(db_path, draft_id), proposal_id, body)
+        return await _decision_response(request, db_path, require_creation_draft(db_path, draft_id), proposal_id, body)
 
     @router.post("/{draft_id}/continuations/{proposal_id}")
     async def resume_creation_proposal(
@@ -652,68 +627,35 @@ def build_subject_drafts_router(prefix: str = "/api/subject-drafts") -> APIRoute
         body: SubjectDraftProposalResolveRequest | None = None,
         db_path: Path = Depends(get_db_path),
     ) -> Any:
-        payload = body or SubjectDraftProposalResolveRequest()
-        value, has_value, source_ids, has_source_ids = _resolve_request_choice(payload)
-        try:
-            return await accept_proposal_with_citation_reads(
-                db_path,
-                draft_id,
-                proposal_id,
-                expected_revision=payload.expected_rev,
-                value=value,
-                has_value=has_value,
-                source_ids=source_ids,
-                has_source_ids=has_source_ids,
-                http_transport=getattr(request.app.state, "http_transport", None),
-                allowed_roots=get_allowed_doc_roots(request) or None,
-            )
-        except ValidationFailure as exc:
-            return JSONResponse(
-                status_code=exc.status_code,
-                content=validation_error_payload(exc),
-            )
+        return await _decision_response(
+            request, db_path, require_creation_draft(db_path, draft_id), proposal_id,
+            body or SubjectDraftProposalResolveRequest(), legacy_action="accept",
+        )
 
     @router.post("/{draft_id}/proposals/{proposal_id}/decline")
-    def decline_subject_draft_proposal(
+    async def decline_subject_draft_proposal(
         draft_id: str,
         proposal_id: str,
+        request: Request,
         body: SubjectDraftProposalResolveRequest | None = None,
         db_path: Path = Depends(get_db_path),
     ) -> dict[str, Any]:
-        payload = body or SubjectDraftProposalResolveRequest()
-        return resolve_proposal(
-            db_path,
-            draft_id,
-            proposal_id,
-            decision="decline",
-            expected_revision=payload.expected_rev,
+        return await _decision_response(
+            request, db_path, require_creation_draft(db_path, draft_id), proposal_id,
+            body or SubjectDraftProposalResolveRequest(), legacy_action="decline",
         )
 
     @router.post("/{draft_id}/proposals/{proposal_id}/edit")
-    def edit_subject_draft_proposal(
+    async def edit_subject_draft_proposal(
         draft_id: str,
         proposal_id: str,
+        request: Request,
         body: SubjectDraftProposalResolveRequest,
         db_path: Path = Depends(get_db_path),
     ) -> Any:
-        value, has_value, source_ids, has_source_ids = _resolve_request_choice(body)
-        try:
-            return resolve_proposal(
-                db_path,
-                draft_id,
-                proposal_id,
-                decision="edit",
-                expected_revision=body.expected_rev,
-                value=value,
-                has_value=has_value,
-                source_ids=source_ids,
-                has_source_ids=has_source_ids,
-            )
-        except ValidationFailure as exc:
-            return JSONResponse(
-                status_code=exc.status_code,
-                content=validation_error_payload(exc),
-            )
+        return await _decision_response(
+            request, db_path, require_creation_draft(db_path, draft_id), proposal_id, body, legacy_action="edit",
+        )
 
     @router.post("/{draft_id}/discard")
     def discard_subject_draft_endpoint(

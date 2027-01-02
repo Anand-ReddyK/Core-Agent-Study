@@ -10,6 +10,7 @@ from fastapi.testclient import TestClient
 from test_subject_edits import (
     SequenceBuilderModel,
     _app_with_model,
+    _finish_decision,
     _grounded_transport,
     _parse_sse,
     _proposal_response,
@@ -184,7 +185,7 @@ def test_apply_checks_final_existing_content_against_live_baseline(temp_db_paths
         final = _final(client.post(f"{url}/messages", json={"message": "Update the description."}))
         accepted = client.post(f"{url}/proposals/{final['proposal']['id']}/accept")
         assert accepted.status_code == 200, accepted.text
-        state = accepted.json()
+        state = _finish_decision(client, model, accepted.json())
         assert _live_subtopic(client) == live_before
         doc = state["draft"]
         if change == "unsupported":

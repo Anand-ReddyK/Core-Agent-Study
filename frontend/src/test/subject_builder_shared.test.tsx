@@ -433,6 +433,7 @@ function createBuilderServer(options: {
       if (!proposal) return json({ detail: 'Proposal not found' }, 404)
       if (action === 'edit') {
         proposal.user_value = body?.value
+        if (proposal.proposal_revision !== undefined) proposal.proposal_revision += 1
       } else if (action === 'decline') {
         proposal.status = 'declined'
         proposal.resolved_at = '2026-01-01T00:00:00Z'
@@ -4263,7 +4264,7 @@ describe('Subject Builder P2 change receipt and per-container in-place editing',
 
   it('renders a whole Topic receipt as a New Topic card plus separate nested New Subtopic cards, switches edits, and saves whole-topic values atomically', async () => {
     const doc = receiptDoc()
-    const proposal = wholeTopicProposal()
+    const proposal = { ...wholeTopicProposal(), proposal_revision: 2 }
     const state = makeDraftState({
       draft: doc,
       subject: doc.subject,
@@ -4387,6 +4388,7 @@ describe('Subject Builder P2 change receipt and per-container in-place editing',
     const subtopicSave = server.requests
       .filter((request) => request.path.endsWith('/proposals/prop-topic/edit'))
       .at(-1)
+    expect(subtopicSave?.body.proposal_revision).toBe(2)
     expect(subtopicSave?.body.value.title).toBe('Patterns')
     expect(subtopicSave?.body.value.description).toBe('Common graph patterns and when to apply them.')
     expect(subtopicSave?.body.value.subtopics).toHaveLength(2)
@@ -4421,6 +4423,7 @@ describe('Subject Builder P2 change receipt and per-container in-place editing',
     const topicSave = server.requests
       .filter((request) => request.path.endsWith('/proposals/prop-topic/edit'))
       .at(-1)
+    expect(topicSave?.body.proposal_revision).toBe(3)
     expect(topicSave?.body.value.title).toBe('Patterns revised')
     expect(topicSave?.body.value.subtopics).toHaveLength(2)
     expect(topicSave?.body.value.subtopics[0].title).toBe('Range & hash routing')

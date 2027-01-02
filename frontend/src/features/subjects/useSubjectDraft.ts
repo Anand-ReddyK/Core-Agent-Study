@@ -926,6 +926,7 @@ export function useSubjectDraft({
           try {
             const updated = await activeApi.editProposal(active.draft_id, nextId, {
               revision: active.revision,
+              proposal_revision: active.pending_proposals?.find((proposal) => proposal.id === nextId)?.proposal_revision,
               value: sentValue,
             })
             if (generationRef.current !== drainGeneration) return
@@ -946,6 +947,7 @@ export function useSubjectDraft({
               if (
                 code === 'DRAFT_REVISION_CONFLICT' ||
                 code === 'EDIT_REVISION_CONFLICT' ||
+                code === 'PROPOSAL_REVISION_CONFLICT' ||
                 code === 'PROPOSAL_STALE'
               ) {
                 try {

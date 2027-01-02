@@ -48,3 +48,9 @@ class ProgressSnapshot(BaseModel):
 
 class BuilderProgressSnapshot(ProgressSnapshot):
     owner: BuilderProgressOwner
+
+    def remaining_tasks(self, *, exclude_review: bool = False) -> list[OrderedProgressTask]:
+        return [
+            task for task in self.tasks
+            if task.required and task.status != "completed" and (not exclude_review or task.id != "review")
+        ]

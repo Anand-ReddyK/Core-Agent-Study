@@ -536,6 +536,7 @@ export interface SubjectEditStreamRequest extends SubjectDraftMessageRequest {
 export interface SubjectDraftProposalResolveRequest {
   revision?: number
   expected_revision?: number
+  proposal_revision?: number
   value?: unknown
   edited_value?: unknown
   proposed_value?: unknown

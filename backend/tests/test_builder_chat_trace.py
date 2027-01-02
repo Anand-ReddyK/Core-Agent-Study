@@ -305,6 +305,10 @@ def test_builder_objective_and_milestones_survive_review_and_reload(temp_db_path
         assert discussion.status_code == 200, discussion.text
         context = json.loads(str(model.recorded_messages[-1][-1].content))
         assert context["objective"] == objective
+        assert context["unresolved_decision"] == {
+            "proposal_id": final["proposal"]["id"], "proposal_revision": final["proposal"]["proposal_revision"],
+        }
+        assert context["proposals"][0]["displayed_value"] == final["proposal"]["value"]
         assert {"id": "review", "status": "blocked", "reason": "Awaiting your decision."} in context["remaining_tasks"]
         assert client.get(url).json()["progress"]["objective"] == objective
         accepted = client.post(f"{url}/proposals/{final['proposal']['id']}/accept")
@@ -394,18 +398,25 @@ def test_builder_repairs_unsupported_content_and_rejects_stale_evidence(temp_db_
         value["subtopics"][0]["source_ids"] = ["SRC-GRAPHS"]
         edited = client.post(f"{proposal_url}/edit", json={"value": value})
         assert edited.status_code == 200, edited.text
-        decision = client.post(f"{proposal_url}/accept")
+        proposal_revision = edited.json()["pending_proposals"][0]["proposal_revision"]
+        decision = client.post(f"{proposal_url}/accept", json={"proposal_revision": proposal_revision})
         assert decision.status_code == 409, decision.text
         assert "SRC-GRAPHS" in decision.text
         assert client.get(url).json()["draft"] == edited.json()["draft"]
 
         value["subtopics"][0]["source_ids"] = ["WEB-GRAPH-SEARCH"]
-        assert client.post(f"{proposal_url}/edit", json={"value": value}).status_code == 200
-        accepted = client.post(f"{proposal_url}/accept")
+        edited = client.post(f"{proposal_url}/edit", json={"value": value, "proposal_revision": proposal_revision})
+        assert edited.status_code == 200, edited.text
+        accepted = client.post(
+            f"{proposal_url}/accept",
+            json={"proposal_revision": edited.json()["pending_proposals"][0]["proposal_revision"]},
+        )
         assert accepted.status_code == 200, accepted.text
         if mode == "edit":
             assert client.get("/api/subjects/algo").json()["stats"]["subtopic_count"] == 1
-            staged = accepted.json()
+            model.responses = [{"content": '{"message":"Review the resulting draft.", "proposal":null}'}]
+            resumed = client.post(f"{url}/continuations/{final['proposal']['id']}")
+            staged = next(data for name, data in _parse_sse(resumed.text) if name == "final")
             doc = staged["draft"]
             doc["subject"]["goal"]["target_depth"] = "practical"
             scope_changed = client.patch(url, json={"draft": doc, "expected_revision": staged["revision"]})
@@ -725,7 +736,7 @@ def test_stream_provider_failure_closes_cleanly_without_trace_metadata(
         assert "thinking" not in names
         assert "tool:start" not in names
 
-        # A failed turn leaves the draft cleanly reloadable with no assistant turn.
+        # Neither half of a failed turn is committed to the draft.
         reloaded = client.get(f"/api/subject-drafts/{draft_id}")
         assert reloaded.status_code == 200, reloaded.text
-        assert [m["role"] for m in reloaded.json()["messages"]] == ["user"]
+        assert reloaded.json()["messages"] == []

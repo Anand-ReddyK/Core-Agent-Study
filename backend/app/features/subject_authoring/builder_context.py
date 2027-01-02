@@ -1,11 +1,14 @@
 """Model-facing projections of a Builder's current Subject Draft."""
 
 from collections.abc import Mapping
+import json
 import re
 from typing import Any
 
 from app.features.subject_authoring.drafts import active_citation_source_ids, scope_signature
 from app.features.subject_authoring.grounding import usable_read_for_source
+from app.features.subject_authoring.proposal_status import NO_PROPOSAL_STATUS, PROPOSAL_STATUS
+from app.progress import BuilderProgressSnapshot
 
 
 def _fields(item: Mapping[str, Any], *keys: str) -> dict[str, Any]:
@@ -39,7 +42,7 @@ def _subject_summary(doc: Mapping[str, Any]) -> dict[str, Any]:
 
 def _proposal_summary(proposal: Mapping[str, Any]) -> dict[str, Any]:
     summary = _fields(
-        proposal, "id", "section", "field_key", "topic_id", "base_revision", "status",
+        proposal, "id", "section", "field_key", "topic_id", "base_revision", "proposal_revision", "status",
         "summary", "rationale", "effective_source_ids", "stale_reason", "needs_review",
         "review_reason",
     )
@@ -48,6 +51,10 @@ def _proposal_summary(proposal: Mapping[str, Any]) -> dict[str, Any]:
         summary["target_id"] = value["id"]
     if proposal.get("status") == "pending" and proposal.get("user_value") is not None:
         summary["has_user_value"] = True
+    if proposal["status"] == "pending":
+        displayed_value = proposal["user_value"] if summary.get("has_user_value") else value
+        if len(json.dumps(displayed_value, ensure_ascii=False)) <= 600:
+            summary["displayed_value"] = displayed_value
     return summary
 
 
@@ -65,15 +72,15 @@ def build_builder_model_payload(
     history = state.get("proposals") or []
     pending = state.get("pending_proposals") or []
     message = (user_message or "").casefold()
-    reviewed = [
+    revisitable_history = [
         p for p in reversed(history)
         if p["status"] != "pending"
-        and (p.get("needs_review") or p["status"] in {"stale", "declined", "changes_requested"})
+        and (p.get("needs_review") or PROPOSAL_STATUS.get(p["status"], NO_PROPOSAL_STATUS).revisitable)
     ]
     # Keep unresolved reviews and the latest decision that explains what failed.
-    decisions = [
+    relevant_proposals = [
         *pending,
-        *(p for i, p in enumerate(reviewed)
+        *(p for i, p in enumerate(revisitable_history)
           if i == 0 or p["status"] == "accepted" or _mentioned(p, message)),
     ]
     targets = {p.get("topic_id") for p in pending}
@@ -129,6 +136,8 @@ def build_builder_model_payload(
             _preview(item, "excerpt", 600)
         read_summaries.append(item)
 
+    latest_decision = state.get("latest_decision")
+    proposal_summaries = [_proposal_summary(p) for p in relevant_proposals]
     messages = state.get("messages") or []
     if messages and messages[-1]["role"] == "user" and messages[-1]["content"] == user_message:
         messages = messages[:-1]
@@ -139,7 +148,20 @@ def build_builder_model_payload(
         "mode": mode,
         "draft_id": state.get("draft_id") or state.get("id"),
         "revision": state.get("revision"),
-        **_fields(state, "active_evidence", "unresolved_decision"),
+        "active_evidence": [
+            _fields(read, "source_id", "id")
+            for read in read_summaries if (read.get("source_id") or read.get("id")) in active_ids
+        ],
+        "unresolved_decision": (
+            _fields(latest_decision or {}, "proposal_id", "proposal_revision", "decision")
+            if state.get("continuation") else (
+                {"proposal_id": pending[0]["id"], "proposal_revision": pending[0]["proposal_revision"]}
+                if pending else None
+            )
+        ),
+        "latest_decision": _fields(
+            latest_decision, "proposal_id", "proposal_revision", "decision", "feedback", "section",
+        ) if latest_decision else None,
         "draft": {
             "subject": _subject_summary(draft),
             "topics": topics,
@@ -148,7 +170,7 @@ def build_builder_model_payload(
                 for src in draft.get("sources") or []
             ],
         },
-        "proposals": [_proposal_summary(p) for p in decisions],
+        "proposals": proposal_summaries,
         "grounding": {
             "ready": bool(reads),
             "keyed_search_ok": research.get("scope_signature") == scope_signature(draft) and bool(state.get("search_primary_ok")),
@@ -160,11 +182,11 @@ def build_builder_model_payload(
         "conversation": conversation,
         "learner_message": user_message,
     }
-    if progress := state.get("progress"):
-        payload["objective"] = str(progress["objective"])[:1000]
+    if raw_progress := state.get("progress"):
+        progress = BuilderProgressSnapshot.model_validate(raw_progress)
+        payload["objective"] = progress.objective[:1000]
         payload["remaining_tasks"] = [
-            _fields(task, "id", "status", "reason") for task in progress["tasks"]
-            if task["required"] and task["status"] != "completed"
+            task.model_dump(include={"id", "status", "reason"}) for task in progress.remaining_tasks()
         ]
     if state.get("validation_errors"):
         payload["recent_repair_errors"] = state["validation_errors"]

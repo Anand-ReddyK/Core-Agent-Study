@@ -175,13 +175,15 @@ def _crash_after_decision_commit(endpoint, choice):
     raise AssertionError("The HTTP decision did not commit a receipt")
 
 
-def test_resume_after_process_death_between_decision_commit_and_response(builder):
+@pytest.mark.parametrize("legacy", [False, True])
+def test_resume_after_process_death_between_decision_commit_and_response(builder, legacy):
     _, model, url, state, proposal = builder
     endpoint = f"{url}/proposals/{proposal['id']}/decision"
     choice = {"decision": "accept", "revision": state["revision"], "proposal_revision": proposal["proposal_revision"]}
+    crash_endpoint = endpoint.removesuffix("/decision") + "/accept" if legacy else endpoint
     tests = Path(__file__).resolve().parent
     worker = subprocess.run(
-        [sys.executable, __file__, endpoint, json.dumps(choice)],
+        [sys.executable, __file__, crash_endpoint, json.dumps(choice)],
         env={**os.environ, "PYTHONPATH": os.pathsep.join(map(str, (tests.parent, tests)))},
         capture_output=True, text=True, timeout=30,
     )
@@ -238,5 +240,150 @@ def test_concurrent_duplicates_claim_only_one_continuation(builder):
     assert client.get(url).json()["continuation"] is None
 
 
+def _crash_during_continuation(endpoint):
+    with (
+        patch.object(SequenceBuilderModel, "_generate", lambda *args, **kwargs: os._exit(82)),
+        TestClient(_app_with_model(SequenceBuilderModel())) as client,
+    ):
+        client.post(endpoint)
+    raise AssertionError("The continuation did not reach the model")
+
+
+def test_resume_after_continuation_worker_dies(builder):
+    client, model, url, state, proposal = builder
+    endpoint = f"{url}/proposals/{proposal['id']}/decision"
+    choice = {"decision": "accept", "revision": state["revision"], "proposal_revision": proposal["proposal_revision"]}
+    assert client.post(endpoint, json=choice).status_code == 200
+    resume = f"{url}/continuations/{proposal['id']}"
+    tests = Path(__file__).resolve().parent
+    worker = subprocess.run(
+        [sys.executable, __file__, resume],
+        env={**os.environ, "PYTHONPATH": os.pathsep.join(map(str, (tests.parent, tests)))},
+        capture_output=True, text=True, timeout=30,
+    )
+    assert worker.returncode == 82, worker.stderr
+    assert client.get(url).json()["continuation"] == {"proposal_id": proposal["id"]}
+    events = _parse_sse(client.post(resume).text)
+    assert [name for name, _ in events][-2:] == ["final", "done"], events
+    assert client.post(resume).status_code == 204
+    assert len(model.recorded_messages) == 2
+
+
+@pytest.mark.parametrize("decision", ["accept", "decline"])
+def test_legacy_decision_uses_the_same_revision_and_receipt(builder, decision):
+    client, model, url, state, proposal = builder
+    endpoint = f"{url}/proposals/{proposal['id']}"
+    edited = client.post(f"{endpoint}/edit", json={"value": proposal["value"]}).json()
+    displayed = edited["pending_proposals"][0]
+    stale_edit = client.post(f"{endpoint}/edit", json={"value": proposal["value"]})
+    assert stale_edit.json()["error"]["code"] == "PROPOSAL_REVISION_CONFLICT"
+    assert client.post(f"{endpoint}/{decision}").status_code == 409
+    assert client.get(url).json()["continuation"] is None
+    choice = {"revision": state["revision"], "proposal_revision": displayed["proposal_revision"]}
+    result = client.post(f"{endpoint}/{decision}", json=choice)
+    assert result.status_code == 200, result.text
+    assert result.json()["continuation"] == {"proposal_id": proposal["id"]}
+    assert client.post(f"{endpoint}/decision", json={**choice, "decision": decision}).status_code == 200
+    resume = f"{url}/continuations/{proposal['id']}"
+    assert _parse_sse(client.post(resume).text)[-2][0] == "final"
+    assert client.post(resume).status_code == 204
+    assert len(model.recorded_messages) == 2
+
+
+def test_legacy_unversioned_accept_cannot_approve_a_migrated_override(builder, temp_db_paths):
+    client, _, url, _, proposal = builder
+    # Proposal revision 1 is also the migration default for already-edited values.
+    value = {**proposal["value"], "target_session_minutes": 55}
+    with sqlite3.connect(temp_db_paths["workbench_db"]) as con:
+        con.execute("UPDATE subject_draft_proposals SET user_value_json = ? WHERE id = ?", (json.dumps(value), proposal["id"]))
+    endpoint = f"{url}/proposals/{proposal['id']}/accept"
+    rejected = client.post(endpoint)
+    assert rejected.status_code == 409
+    assert rejected.json()["error"]["code"] == "PROPOSAL_REVISION_CONFLICT"
+    displayed = client.get(url).json()["pending_proposals"][0]
+    accepted = client.post(endpoint, json={"proposal_revision": displayed["proposal_revision"]})
+    assert accepted.status_code == 200, accepted.text
+    assert accepted.json()["subject"]["cadence"]["target_session_minutes"] == 55
+    assert accepted.json()["continuation"] == {"proposal_id": proposal["id"]}
+
+
+@pytest.mark.parametrize("finish_continuation", [False, True])
+def test_discussion_losing_decision_race_does_not_commit(builder, finish_continuation):
+    client, model, url, state, proposal = builder
+    discussion = "This discussion must not leak into the continuation."
+    endpoint = f"{url}/proposals/{proposal['id']}/decision"
+    started = Event()
+    release = Event()
+    model.responses.append(json.dumps({"message": "Another reply.", "proposal": None}))
+    generate = SequenceBuilderModel._generate
+
+    def block_discussion(self, messages, *args, **kwargs):
+        if json.loads(messages[1].content).get("learner_message") == discussion:
+            started.set()
+            assert release.wait(10)
+        return generate(self, messages, *args, **kwargs)
+
+    with ThreadPoolExecutor(max_workers=1) as executor, patch.object(SequenceBuilderModel, "_generate", block_discussion):
+        turn = executor.submit(client.post, f"{url}/messages", json={"message": discussion})
+        try:
+            assert started.wait(10)
+            duplicate = client.post(f"{url}/messages", json={"message": "A second chat."})
+            assert any(
+                name == "error" and data["code"] == "BUILDER_TURN_ACTIVE"
+                for name, data in _parse_sse(duplicate.text)
+            )
+            assert client.post(endpoint, json={
+                "decision": "decline", "revision": state["revision"],
+                "proposal_revision": proposal["proposal_revision"],
+            }).status_code == 200
+            if finish_continuation:
+                resume = client.post(f"{url}/continuations/{proposal['id']}")
+                assert _parse_sse(resume.text)[-2][0] == "final"
+        finally:
+            release.set()
+        events = _parse_sse(turn.result(timeout=10).text)
+    assert any(name == "error" and data["code"] == "CONTINUATION_PENDING" for name, data in events), events
+    assert all(item["content"] != discussion for item in client.get(url).json()["messages"])
+    if finish_continuation:
+        assert discussion not in model.recorded_messages[1][1].content
+    else:
+        dispatches = len(model.recorded_messages)
+        blocked = client.post(f"{url}/messages", json={"message": "Chat after the decision."})
+        assert any(
+            name == "error" and data["code"] == "CONTINUATION_PENDING"
+            for name, data in _parse_sse(blocked.text)
+        )
+        assert len(model.recorded_messages) == dispatches
+
+
+def test_later_turn_retrieves_feedback_after_reload(builder):
+    client, model, url, state, proposal = builder
+    model.responses.extend([
+        json.dumps({"read_context": {"section": "proposal", "id": proposal["id"]}}),
+        json.dumps({"message": "I can refine the goal next.", "proposal": None}),
+    ])
+    feedback = "Keep sessions to 25 minutes."
+    endpoint = f"{url}/proposals/{proposal['id']}/decision"
+    assert client.post(endpoint, json={
+        "decision": "request_changes", "revision": state["revision"],
+        "proposal_revision": proposal["proposal_revision"], "feedback": feedback,
+    }).status_code == 200
+    assert _parse_sse(client.post(f"{url}/continuations/{proposal['id']}").text)[-2][0] == "final"
+
+    with TestClient(_app_with_model(model)) as restarted:
+        response = restarted.post(f"{url}/messages", json={"message": "What should we refine next?"})
+        final = _parse_sse(response.text)[-2][1]
+    context = json.loads(model.recorded_messages[2][1].content)
+    assert context["latest_decision"]["feedback"] == feedback
+    assert context["unresolved_decision"] is None
+    assert context["proposals"][0]["proposal_revision"] == proposal["proposal_revision"]
+    assert "active_evidence" in context
+    assert any(feedback in item.content for item in model.recorded_messages[-1][2:])
+    assert [item["role"] for item in final["messages"]] == ["user", "assistant", "assistant", "user", "assistant"]
+
+
 if __name__ == "__main__":
-    _crash_after_decision_commit(sys.argv[1], json.loads(sys.argv[2]))
+    if len(sys.argv) == 2:
+        _crash_during_continuation(sys.argv[1])
+    else:
+        _crash_after_decision_commit(sys.argv[1], json.loads(sys.argv[2]))

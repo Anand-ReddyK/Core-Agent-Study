@@ -10,11 +10,13 @@ from __future__ import annotations
 
 import asyncio
 from contextlib import closing, nullcontext
+from functools import partial
 import json
 import logging
 from pathlib import Path
 import re
 import time
+import uuid
 from typing import Any, Awaitable, Callable, Mapping, Sequence
 
 import httpx
@@ -27,9 +29,9 @@ from app.features.subject_authoring.builder_context import (
     build_builder_model_payload,
     read_builder_context,
 )
+from app.features.subject_authoring.builder_decisions import require_unchanged_decision
 from app.features.subject_authoring.drafts import (
     active_citation_source_ids,
-    append_draft_message,
     apply_research_result,
     apply_section_value,
     load_draft_state,
@@ -57,6 +59,7 @@ from app.features.subject_authoring.subject_import import (
 )
 from app.policy import DEFAULT_STUDY_CADENCE
 from app.progress import BuilderProgressSnapshot
+from app.schemas import SubjectDraftDecisionRequest, SubjectDraftProposalResolveRequest
 from app.runtime._llm_json import extract_json_payload, extract_text_content, slugify
 from app.features.subject_authoring.grounding import (
     read_provenance_maps,
@@ -94,6 +97,7 @@ Prefer sources actually read and supplied in grounding.read_sources. Cite only s
 Give each new curriculum recommendation a citation to a Read Source whose excerpt supports it. Declined, stale, and superseded recommendations are history.
 
 If you need exact values missing from the summary, return ONLY {"read_context":{"section":"...","id":"..."}} instead of a reply or proposal. Read a topic, subtopic, source, or displayed proposal by exact id; omit id for draft, research, existing_subject, or handoff. Prefer the smallest matching section. You can make up to two reads per turn. Use context_read_result and the current revision in your next reply; historical proposals and research candidates are not active evidence.
+Use latest_decision as prior learner guidance. Only proposal_decision calls for continuing a just-recorded decision.
 
 Return ONLY one JSON object (no prose outside JSON) matching:
 {
@@ -464,31 +468,30 @@ async def accept_proposal_with_citation_reads(
     proposal_id: str,
     *,
     expected_revision: int | None,
+    expected_proposal_revision: int | None,
     value: Any,
     has_value: bool,
     source_ids: Sequence[str] | None,
     has_source_ids: bool,
     http_transport: httpx.AsyncBaseTransport | None,
     allowed_roots: Sequence[str | Path] | None,
-    continuation_request: Mapping[str, Any] | None = None,
+    continuation_request: Mapping[str, Any],
 ) -> dict[str, Any]:
-    choice = json.dumps(
-        [expected_revision, value, has_value, source_ids, has_source_ids, continuation_request],
-        sort_keys=True,
-    )
+    choice = _canonical_json([expected_proposal_revision, continuation_request])
     key = (asyncio.get_running_loop(), db_path.resolve(), draft_id, proposal_id, choice)
 
     async def read_and_accept() -> dict[str, Any]:
         read_result = await attempt_proposal_citation_reads(
             db_path, draft_id, proposal_id,
             expected_revision=expected_revision,
-            expected_proposal_revision=(continuation_request or {}).get("proposal_revision"),
+            expected_proposal_revision=expected_proposal_revision,
             value=value, has_value=has_value, source_ids=source_ids, has_source_ids=has_source_ids,
             http_transport=http_transport, allowed_roots=allowed_roots,
         )
         return resolve_proposal(
             db_path, draft_id, proposal_id, decision="accept",
-            expected_revision=expected_revision, value=value, has_value=has_value,
+            expected_revision=expected_revision, expected_proposal_revision=expected_proposal_revision,
+            value=value, has_value=has_value,
             source_ids=source_ids, has_source_ids=has_source_ids,
             read_result=read_result, continuation_request=continuation_request,
         )
@@ -506,6 +509,64 @@ async def accept_proposal_with_citation_reads(
         _citation_acceptances[key] = task
         task.add_done_callback(observe_result)
     return await asyncio.shield(task)
+
+
+async def record_builder_decision(
+    db_path: Path,
+    draft_id: str,
+    proposal_id: str,
+    body: SubjectDraftDecisionRequest | SubjectDraftProposalResolveRequest,
+    *,
+    legacy_action: str | None = None,
+    http_transport: httpx.AsyncBaseTransport | None = None,
+    allowed_roots: Sequence[str | Path] | None = None,
+) -> dict[str, Any]:
+    if isinstance(body, SubjectDraftDecisionRequest):
+        decision = body.decision
+        revision = body.revision
+        proposal_revision = body.proposal_revision
+        feedback = body.feedback
+        value, has_value = body.value, "value" in body.model_fields_set
+        source_ids, has_source_ids = body.source_ids, "source_ids" in body.model_fields_set
+    else:
+        assert legacy_action is not None
+        decision = legacy_action
+        revision = body.expected_rev
+        # An unversioned legacy request can only refer to the original value.
+        proposal_revision = body.proposal_revision
+        feedback = body.feedback if body.feedback is not None else (body.reason or "")[:4000]
+        value, has_value = body.resolved_value()
+        source_ids, has_source_ids = body.resolved_source_ids()
+        if decision == "decline":
+            value, has_value, source_ids, has_source_ids = None, False, None, False
+    choice = dict(
+        expected_revision=revision, expected_proposal_revision=proposal_revision,
+        value=value, has_value=has_value,
+        source_ids=source_ids, has_source_ids=has_source_ids,
+    )
+    if decision == "edit":
+        return resolve_proposal(
+            db_path, draft_id, proposal_id, decision=decision,
+            **choice,
+        )
+    if decision != "accept" and (has_value or has_source_ids):
+        raise ApiProblem(400, "INVALID_DECISION", "Use feedback to describe changes to an unaccepted proposal.")
+    # Preserve the receipt's original wire shape for replay across upgrades.
+    request = body.model_dump(exclude_unset=True) if isinstance(body, SubjectDraftDecisionRequest) else {
+        "decision": decision, "proposal_revision": proposal_revision or 1,
+        **({"revision": revision} if revision is not None else {}),
+        **({"feedback": feedback} if feedback or "feedback" in body.model_fields_set else {}),
+        **({"value": value} if has_value else {}),
+        **({"source_ids": source_ids} if has_source_ids else {}),
+    }
+    if decision == "accept":
+        return await accept_proposal_with_citation_reads(
+            db_path, draft_id, proposal_id, http_transport=http_transport,
+            allowed_roots=allowed_roots, continuation_request=request, **choice,
+        )
+    return resolve_proposal(
+        db_path, draft_id, proposal_id, decision=decision, continuation_request=request, **choice,
+    )
 
 
 def _extract_builder_response_parts(
@@ -983,6 +1044,8 @@ async def run_builder_turn(
         raise ApiProblem(409, "DRAFT_NOT_EDITABLE", "This Subject Draft is no longer editable.")
     if state.get("continuation") and decision is None:
         raise ApiProblem(409, "CONTINUATION_PENDING", "Resume the recorded proposal decision first.")
+    expected_decision = (state["latest_decision"] or {}).get("proposal_id")
+    verify_turn = partial(require_unchanged_decision, draft_id=draft_id, expected_decision=expected_decision)
 
     is_edit = state.get("mode") == "edit" or state["status"] == "editing"
     if is_edit:
@@ -1003,20 +1066,34 @@ async def run_builder_turn(
             "Resolve the pending proposal (accept, edit, or decline) before generating new changes or research.",
         )
     clean_message = (message or "").strip() or None
+    pending_message = None
     if decision is not None:
         clean_message = str(decision.get("feedback") or "").strip() or None
     elif clean_message:
-        append_draft_message(
-            db_path, draft_id, "user", clean_message, {
+        pending_message = {
+            "id": f"msg-{uuid.uuid4().hex[:12]}",
+            "role": "user",
+            "content": clean_message,
+            "metadata": {
                 "action": action_clean or "message",
                 "builder_run_id": resolved_run_id,
                 "builder_discussion": has_pending,
                 "builder_research": is_edit and message_requests_material_research(clean_message, action_clean),
             },
-        )
-        state = load_draft_state(db_path, draft_id) or state
+        }
     elif not force_research and not force_model:
         raise ApiProblem(400, "MESSAGE_REQUIRED", "Enter a message or choose a draft action.")
+
+    def reload_turn_state() -> dict[str, Any]:
+        snapshot = load_draft_state(db_path, draft_id, pending_message=pending_message)
+        if snapshot is None or snapshot["status"] not in {"draft", "editing"}:
+            raise ApiProblem(409, "DRAFT_NOT_EDITABLE", "This Subject Draft is no longer editable.")
+        if (snapshot["latest_decision"] or {}).get("proposal_id") != expected_decision:
+            raise ApiProblem(409, "CONTINUATION_PENDING", "A proposal decision superseded this Builder turn.")
+        return snapshot
+
+    if pending_message:
+        state = reload_turn_state()
     await publish_progress(state)
 
     research = state.get("research") or {}
@@ -1133,7 +1210,8 @@ async def run_builder_turn(
                 allowed_roots=allowed_roots,
                 on_tool_activity=record_tool_activity,
             )
-            state = apply_research_result(db_path, draft_id, result)
+            apply_research_result(db_path, draft_id, result, verify_turn=verify_turn)
+            state = reload_turn_state()
         except Exception as exc:
             if research_event is not None:
                 await trace_update(
@@ -1236,8 +1314,9 @@ async def run_builder_turn(
                 **({"use_web_search": bool(use_web_search)} if use_web_search is not None else {}),
                 **({"local_paths": list(local_paths or [])} if local_paths is not None else {}),
             },
+            verify_turn=verify_turn,
         )
-        state = load_draft_state(db_path, draft_id) or state
+        state = reload_turn_state()
 
     system_prompt = _BUILDER_SYSTEM_PROMPT + (_EDIT_BUILDER_INSTRUCTIONS if is_edit else "")
     previous_proposal = next(
@@ -1253,7 +1332,7 @@ async def run_builder_turn(
         attempt_number: int,
     ) -> tuple[int, dict[str, Any], str, dict[str, Any]]:
         nonlocal state
-        state = load_draft_state(db_path, draft_id) or state
+        state = reload_turn_state()
         base_revision = state["revision"]
         base_doc = json.loads(json.dumps(state.get("draft") or {}))
         base_payload = build_builder_model_payload(
@@ -1264,6 +1343,7 @@ async def run_builder_turn(
             user_message=clean_message,
         )
         if decision is not None:
+            base_payload.pop("latest_decision", None)
             base_payload["proposal_decision"] = {
                 key: value for key, value in decision.items() if key not in {"objective", "remaining_tasks"}
             }
@@ -1322,6 +1402,8 @@ async def run_builder_turn(
             "running",
             f"Generating the next section with {model_id}...",
         )
+        with closing(connect_db(db_path)) as con:
+            verify_turn(con)
         llm_started = time.monotonic()
         try:
             model = model_resolver(provider_id, model_id, draft_id)
@@ -1571,7 +1653,7 @@ async def run_builder_turn(
         if issues:
             validation_errors = [dict(err) for err in issues]
         elif proposal is not None:
-            state = load_draft_state(db_path, draft_id) or state
+            state = reload_turn_state()
             pending_now = list(state.get("pending_proposals") or [])
             if pending_now:
                 validation_errors = [
@@ -1805,6 +1887,8 @@ async def run_builder_turn(
         model_id=model_id,
         model_metadata=model_metadata,
         continuation_id=str(decision["proposal_id"]) if decision is not None else None,
+        verify_turn=verify_turn,
+        user_message=pending_message,
     )
     saved = proposal is not None
     if run_trace is not None:

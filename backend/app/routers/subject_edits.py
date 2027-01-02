@@ -10,20 +10,18 @@ from fastapi.responses import JSONResponse, StreamingResponse
 
 from app.domain.providers import provider_secrets
 from app.errors import ApiProblem
-from app.features.subject_authoring.builder import accept_proposal_with_citation_reads, research_builder_sources
+from app.features.subject_authoring.builder import research_builder_sources
 from app.routers.subject_drafts import (
     SSE_HEADERS,
     _resolve_model,
-    _resolve_request_choice,
     _stream_draft_turn,
-    record_builder_decision,
+    _decision_response,
     resume_builder_decision,
 )
 from app.features.subject_authoring.drafts import (
     apply_draft_patch,
     apply_research_result,
     load_draft_state,
-    resolve_proposal,
 )
 from app.features.subject_authoring.edits import (
     apply_subject_edit,
@@ -316,7 +314,7 @@ async def decide_edit_proposal(
     edit_id: str, proposal_id: str, body: SubjectDraftDecisionRequest, request: Request,
     db_path: Path = Depends(get_db_path),
 ) -> Any:
-    return await record_builder_decision(request, db_path, _require_edit_state(db_path, edit_id), proposal_id, body)
+    return await _decision_response(request, db_path, _require_edit_state(db_path, edit_id), proposal_id, body)
 
 
 @router.post("/api/subject-edits/{edit_id}/continuations/{proposal_id}")
@@ -334,71 +332,37 @@ async def accept_subject_edit_proposal(
     body: SubjectDraftProposalResolveRequest | None = None,
     db_path: Path = Depends(get_db_path),
 ) -> Any:
-    _require_edit_state(db_path, edit_id)
-    payload = body or SubjectDraftProposalResolveRequest()
-    value, has_value, source_ids, has_source_ids = _resolve_request_choice(payload)
-    try:
-        return await accept_proposal_with_citation_reads(
-            db_path,
-            edit_id,
-            proposal_id,
-            expected_revision=payload.expected_rev,
-            value=value,
-            has_value=has_value,
-            source_ids=source_ids,
-            has_source_ids=has_source_ids,
-            http_transport=getattr(request.app.state, "http_transport", None),
-            allowed_roots=get_allowed_doc_roots(request) or None,
-        )
-    except ValidationFailure as exc:
-        return JSONResponse(
-            status_code=exc.status_code,
-            content=validation_error_payload(exc),
-        )
+    return await _decision_response(
+        request, db_path, _require_edit_state(db_path, edit_id), proposal_id,
+        body or SubjectDraftProposalResolveRequest(), legacy_action="accept",
+    )
 
 
 @router.post("/api/subject-edits/{edit_id}/proposals/{proposal_id}/decline")
-def decline_subject_edit_proposal(
+async def decline_subject_edit_proposal(
     edit_id: str,
     proposal_id: str,
+    request: Request,
     body: SubjectDraftProposalResolveRequest | None = None,
     db_path: Path = Depends(get_db_path),
 ) -> dict[str, Any]:
-    _require_edit_state(db_path, edit_id)
-    payload = body or SubjectDraftProposalResolveRequest()
-    return resolve_proposal(
-        db_path,
-        edit_id,
-        proposal_id,
-        decision="decline",
-        expected_revision=payload.expected_rev,
+    return await _decision_response(
+        request, db_path, _require_edit_state(db_path, edit_id), proposal_id,
+        body or SubjectDraftProposalResolveRequest(), legacy_action="decline",
     )
 
 
 @router.post("/api/subject-edits/{edit_id}/proposals/{proposal_id}/edit")
-def edit_subject_edit_proposal(
+async def edit_subject_edit_proposal(
     edit_id: str,
     proposal_id: str,
+    request: Request,
     body: SubjectDraftProposalResolveRequest,
     db_path: Path = Depends(get_db_path),
 ) -> Any:
-    _require_edit_state(db_path, edit_id)
-    value, _ = body.resolved_value()
-    try:
-        return resolve_proposal(
-            db_path,
-            edit_id,
-            proposal_id,
-            decision="edit",
-            expected_revision=body.expected_rev,
-            value=value,
-            has_value=True,
-        )
-    except ValidationFailure as exc:
-        return JSONResponse(
-            status_code=exc.status_code,
-            content=validation_error_payload(exc),
-        )
+    return await _decision_response(
+        request, db_path, _require_edit_state(db_path, edit_id), proposal_id, body, legacy_action="edit",
+    )
 
 
 @router.post("/api/subject-edits/{edit_id}/apply")
